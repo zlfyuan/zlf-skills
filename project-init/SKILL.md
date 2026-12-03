@@ -5,7 +5,8 @@ description: >
   每次启动 Claude Code 或 Codex 时触发 —— 检测当前目录是否是编程项目，
   如果是则自动创建 .claude/ 和 .codex/ 目录结构（.codex/ 全部软连接到 .claude/）、
   初始化 CLAUDE.md / AGENTS.md、.claude/progress/ 状态追踪目录、配置默认权限、
-  安装 /z-commit /z-push /z-commit-push（Claude 写入 .claude/commands；有 .codex 时 Codex 写入 .codex/skills，否则写入低优先级的 .agents/skills）、添加 CodeGraph MCP 并执行 codegraph init。
+  添加 CodeGraph MCP 并执行 codegraph init。
+  git 快捷操作是同级用户技能 z-commit / z-push / z-commit-push，不由本技能装进项目。
   当用户使用 /loop 或 /goal 命令启动自主开发循环时，触发并强制执行自主开发规则：
   维护 .claude/progress/ 状态追踪（README.md 总索引 + stage-NNN.md 阶段文件 + problems.md 踩坑记录）、
   每个模块编译验证后才能推进、最终用户视角完整测试、
@@ -19,7 +20,7 @@ license: MIT
 
 # Project Init — 项目自动初始化
 
-为每个编程项目建立统一的基础设施：项目指令文件、权限配置、CodeGraph 代码图索引、自主开发追踪，以及一组 git 快捷命令。在 **Claude Code** 和 **Codex** 中行为一致，`.codex/` 下全部内容是软连接到 `.claude/`（除 `AGENTS.md` 入口文件）。
+为每个编程项目建立统一的基础设施：项目指令文件、权限配置、CodeGraph 代码图索引、自主开发追踪。在 **Claude Code** 和 **Codex** 中行为一致，`.codex/` 下全部内容是软连接到 `.claude/`（除 `AGENTS.md` 入口文件）。git 提交和推送是同级技能 `z-commit`、`z-push`、`z-commit-push`。
 
 ---
 
@@ -30,7 +31,6 @@ license: MIT
 - [会话开始检查（禁止大小写幻觉）](#会话开始检查禁止大小写幻觉)
 - [创建的项目结构](#创建的项目结构)
 - [执行流程](#执行流程)
-- [Bundled 斜杠命令](#bundled-斜杠命令)
 - [关键子系统](#关键子系统)
 - [自主开发循环（/loop、/goal）](#自主开发循环loopgoal)
 - [脚本参考](#脚本参考)
@@ -51,7 +51,6 @@ license: MIT
 | 权限 | 全部默认 deny | `.claude/settings.local.json` 带 npm / go / cargo / git / codegraph 等常用白名单 |
 | CodeGraph | 需要手动 `codegraph init` | 自动检测 CLI 并执行 `codegraph init` |
 | Plan 存档 | 写到 `~/.claude/plans/`（项目外，git 看不到） | Plan 镜像规则注入到所有指令文件，强制 cp 到 `.claude/plans/` |
-| Git 快捷方式 | `/commit`、`/push` 等无统一约定 | `/z-commit`、`/z-push`、`/z-commit-push` 三条自动化斜杠命令 |
 | 自主开发 | 自由发挥 | `.claude/progress/` 强制维护 `README.md` + `stage-NNN.md` + `problems.md` |
 
 **核心原则**：只增不删、只补不改。对用户已有内容一律保留。
@@ -64,8 +63,7 @@ license: MIT
 
 每次新会话开始时，`auto-init.sh` 检查 `.claude/.init-done`：
 
-- 存在，且 Codex 技能已在（有 `.codex` 时看 `.codex/skills/`，否则看低优先级的 `.agents/skills/`）→ 已初始化，跳过
-- 存在，但对应位置的技能还缺 → 再跑一次 `setup-project.sh` 补上
+- 存在 → 已初始化，跳过
 - 不存在 → `detect-code-project.sh` 判断 → 是编程项目就跑 `setup-project.sh`
 
 ### 手动触发关键词
@@ -111,7 +109,7 @@ project-root/
 │   ├── settings.local.json   # 项目级权限配置 + plansDirectory
 │   ├── rules/                # 项目规则目录
 │   ├── skills/               # 项目级技能目录
-│   ├── commands/             # 自定义命令目录（含 /z-commit /z-push /z-commit-push 模板）
+│   ├── commands/             # 自定义命令目录
 │   ├── plans/                # Plan 模式计划存档（由镜像规则强制填充）
 │   ├── progress/             # 🌀 自主开发状态追踪
 │   │   ├── README.md         #   总索引（Stage 列表 + 进度统计 + 问题速览）
@@ -124,8 +122,8 @@ project-root/
 ├── .codex/                   # 镜像目录 —— 除 AGENTS.md 外其余都软连接到 .claude/
 │   ├── AGENTS.md             # symlink → ../AGENTS.md
 │   ├── rules/                # symlink → ../.claude/rules
-│   ├── skills/               # symlink → ../.claude/skills（有 .codex 时 z-commit 等技能写在这里）
-│   ├── commands/             # symlink → ../.claude/commands（Codex 不读这个目录）
+│   ├── skills/               # symlink → ../.claude/skills
+│   ├── commands/             # symlink → ../.claude/commands
 │   ├── plans/                # symlink → ../.claude/plans
 │   └── progress/             # symlink → ../.claude/progress
 └── .codegraph/               # CodeGraph 索引数据（由 codegraph init 自动生成）
@@ -133,7 +131,7 @@ project-root/
 
 ### 布局哲学
 
-以 `.claude/` 为 config 和状态的真实存储，`.codex/` 通过软连接复用。Codex 不读 `.claude/commands/`。有 `.codex` 时，同一份命令正文写到 `.codex/skills/<name>/SKILL.md`（经 skills 软链落在 `.claude/skills/`）。没有 `.codex` 才用低优先级目录 `.agents/skills/`。
+以 `.claude/` 为 config 和状态的真实存储，`.codex/` 通过软连接复用。
 
 **唯一例外**：`.codex/AGENTS.md` 和 `.claude/CLAUDE.md` 是对方工具在自己目录下寻找入口文件的"门面"，它们通过软连接指向项目根的 `AGENTS.md` / `CLAUDE.md`。
 
@@ -148,8 +146,7 @@ project-root/
 ```text
 ┌─────────────────────────────┐
 │  检查 .claude/.init-done    │
-│  ├─ 在且 Codex 技能在 → 跳过│
-│  ├─ 在但技能缺 → setup 补齐 │
+│  ├─ 存在 → 跳过             │
 │  └─ 不存在 → 继续判定       │
 └─────────────┬───────────────┘
               ▼
@@ -177,36 +174,6 @@ project-root/
 2. **Phase 2 · Create** —— **只**为 Phase 1 标 `[NEW]` 的项创建文件 / 软连接 / 配置文件
 
 可重入：再次运行看到全 `[KEEP]` 立即退出，零副作用。
-
----
-
-## Bundled 斜杠命令
-
-`project-init` 在 setup 时把 `assets/commands/` 里的三条模板装到两个入口。正文只维护一份：
-
-| 工具 | 安装位置 | 怎么调用 |
-|------|----------|----------|
-| Claude Code | `.claude/commands/<name>.md` | `/z-commit`、`/z-push`、`/z-commit-push` |
-| Codex（有 `.codex`，含 `.Codex` 等大小写变体） | `.codex/skills/<name>/SKILL.md` | `$z-commit`、`$z-push`、`$z-commit-push` |
-| Codex（没有 `.codex`） | `.agents/skills/<name>/SKILL.md` | 同上，低优先级 |
-
-Codex 不扫描 `.claude/commands/`，也不扫描 `.codex/commands/`。有 `.codex` 时技能放在 `.codex/skills/`（project-init 里这个目录软链到 `.claude/skills/`）。`.agents/skills/` 只在项目没有 `.codex` 时使用。两边内容相同的副本不会各留一份，避免 Codex 把同一个命令列两次。
-
-三条命令的行为：
-
-| 命令 | 行为 |
-|------|------|
-| `/z-commit` | `git add -A` + 自动生成中文 commit message（基于 `git diff --stat`） → 回车确认 → `git commit`。**不** push。 |
-| `/z-push` | `git push`（无上游自动 `--set-upstream`，**绝不** `--force`）。本地有未提交改动会先拦截。 |
-| `/z-commit-push` | commit + push 合一步：先扫状态，若已有未推送 commit 则跳过 commit 单走 push；否则合并 preview 一次性确认。 |
-
-**触发规则**（在每个命令的 `.md` 里有完整步骤）：
-
-- `/z-commit`：agent 看 `git diff --stat` → 写 Conventional Commits 中文 message → 显示预览 → `read -r -p` 让用户回车 → `git add -A && git commit`
-- `/z-push`：agent 看 `git status`、`git rev-parse --abbrev-ref HEAD`、`git config --get-regexp '^branch\.'` → 显示 preview → 确认 → `git push`
-- `/z-commit-push`：上述两条合一起，统一一次确认
-
-覆盖保护：setup-project.sh 只在目标命令文件**不存在**时才拷贝；用户定制过的同名命令不会被覆盖。
 
 ---
 
@@ -515,13 +482,12 @@ bash scripts/teardown-project.sh --backup --yes     # 删前打包 .project-init
 - 可选：`claude` CLI（用于 `/init` 生成 CLAUDE.md；缺失回退到 heredoc 占位）
 - 可选：`codegraph` CLI（缺失则跳过索引创建）
 
-**初始化标记**：`.claude/.init-done` 让 hook 不必每次重审，内容是初始化时间戳（ISO 8601）。对应位置的 Codex 技能还缺时会再跑一次 setup 补齐。有 `.codex` 时看 `.codex/skills/`，否则看 `.agents/skills/`。
+**初始化标记**：`.claude/.init-done` 让 hook 不必每次重审，内容是初始化时间戳（ISO 8601）。标记在就跳过。
 
 ---
 
 ## 备注
 
 - 所有生成的模板文件都包含 `<!-- TODO -->` 标记，让用户在第一次见到时知道哪里需要补
-- `assets/commands/` 的命令模板只是**初次安装的种子**，用户完全可以自定义自己的版本覆盖
 - 大小写行为详见 `.claude/memory/codex-dir-lowercase.md`（规范名 `.codex/`，禁止检查 `.Codex/`）
 - Plan 文件镜像规则详见随仓 `CLAUDE.md` 顶部「Plan 文件镜像（重要）」章节

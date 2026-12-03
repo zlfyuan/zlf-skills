@@ -47,7 +47,7 @@
 └── .codegraph/                   # 由 codegraph init 创建
 ```
 
-Claude Code 用 `.claude/commands/*.md`（`/z-commit`）。Codex 不读这个目录。有 `.codex` 时同一步骤写到 `.codex/skills/<name>/SKILL.md`（`$z-commit`）；没有 `.codex` 才写到低优先级的 `.agents/skills/`。
+`z-commit`、`z-push`、`z-commit-push` 是和本技能同级的用户级技能，不由 setup 拷进项目。
 
 ## 脚本清单
 
