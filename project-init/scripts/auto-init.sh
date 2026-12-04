@@ -43,10 +43,11 @@ case "$DETECT_OUTPUT" in
         ;;
     NOT_CODE_PROJECT)
         # Keep the warning additive and do not overwrite user instruction files.
+        # 主文件是 AGENTS.md；CLAUDE.md 只写一行 @AGENTS.md 指针。
         CLAUDE_MD="$TARGET/CLAUDE.md"
         AGENTS_MD="$TARGET/AGENTS.md"
-        if [[ ! -e "$CLAUDE_MD" && ! -L "$CLAUDE_MD" ]]; then
-            cat > "$CLAUDE_MD" <<'NONCODE_EOF'
+        if [[ ! -e "$AGENTS_MD" && ! -L "$AGENTS_MD" ]]; then
+            cat > "$AGENTS_MD" <<'NONCODE_EOF'
 # Non-Code Project
 
 This directory does not appear to be a programming project.
@@ -54,14 +55,8 @@ This directory does not appear to be a programming project.
 Switch to the code project directory before using coding agents.
 NONCODE_EOF
         fi
-        if [[ ! -e "$AGENTS_MD" && ! -L "$AGENTS_MD" ]]; then
-            cat > "$AGENTS_MD" <<'NONCODEX_EOF'
-# Non-Code Project
-
-This directory does not appear to be a programming project.
-
-Switch to the code project directory before using coding agents.
-NONCODEX_EOF
+        if [[ ! -e "$CLAUDE_MD" && ! -L "$CLAUDE_MD" ]]; then
+            printf '%s\n' '@AGENTS.md' > "$CLAUDE_MD"
         fi
         echo '{"status":"not_code_project","message":"This directory does not appear to be a programming project. Please switch to a code project directory."}'
         exit 1

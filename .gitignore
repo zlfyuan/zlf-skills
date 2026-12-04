@@ -1,4 +1,5 @@
 # project-init generated local agent files
+.agents/
 .claude/
 .codex/
 .codegraph/

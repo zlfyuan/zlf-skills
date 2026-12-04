@@ -70,11 +70,14 @@ TARGET_ABS="$PWD"
 
 # ── Source case-insensitive path helpers ─────────────────────────────────
 source "$SCRIPT_DIR/ci-path.sh"
+# agents-mirror.sh 提供 claude_md_is_pointer（识别 `@AGENTS.md` 一行指针）
+source "$SCRIPT_DIR/agents-mirror.sh"
 
 # ── Resolve top-level entry names (复用用户在大小写敏感 FS 上已有的 .Claude/ 等变体） ──
 # ci_canon 在命中时返回实际大小写；未命中时回退到原规范名（小写）
 CLAUDE_DIR="$(ci_canon .claude)"
 CODEX_DIR="$(ci_canon .codex)"
+AGENTS_DIR="$(ci_canon .agents)"
 CODEGRAPH_DIR="$(ci_canon .codegraph)"
 CLAUDE_MD_NAME="$(ci_canon CLAUDE.md)"
 AGENTS_MD_NAME="$(ci_canon AGENTS.md)"
@@ -98,7 +101,7 @@ echo "📋 Phase 1: Audit"
 INIT_DONE=false
 [[ -f "$CLAUDE_DIR/.init-done" ]] && INIT_DONE=true
 
-if [[ "$INIT_DONE" == false && ! -d "$CLAUDE_DIR" && ! -d "$CODEX_DIR" && ! -d "$CODEGRAPH_DIR" && ! -f "$CLAUDE_MD_NAME" && ! -f "$AGENTS_MD_NAME" ]]; then
+if [[ "$INIT_DONE" == false && ! -d "$CLAUDE_DIR" && ! -d "$CODEX_DIR" && ! -d "$AGENTS_DIR" && ! -d "$CODEGRAPH_DIR" && ! -f "$CLAUDE_MD_NAME" && ! -f "$AGENTS_MD_NAME" ]]; then
     echo "   (no project-init artifacts found — nothing to teardown)"
     exit 1
 fi
@@ -139,18 +142,27 @@ fi
 if [[ -L "$CODEX_DIR/AGENTS.md" && "$(readlink "$CODEX_DIR/AGENTS.md")" == "../$AGENTS_MD_NAME" ]]; then
     REMOVE_FILES+=("$CODEX_DIR/AGENTS.md")
 fi
+if [[ -L "$AGENTS_DIR/AGENTS.md" && "$(readlink "$AGENTS_DIR/AGENTS.md")" == "../$AGENTS_MD_NAME" ]]; then
+    REMOVE_FILES+=("$AGENTS_DIR/AGENTS.md")
+fi
 for sub in rules skills commands plans progress; do
     if [[ -L "$CODEX_DIR/$sub" && "$(readlink "$CODEX_DIR/$sub")" == "../$CLAUDE_DIR/$sub" ]]; then
         REMOVE_FILES+=("$CODEX_DIR/$sub")
+    fi
+    if [[ -L "$AGENTS_DIR/$sub" && "$(readlink "$AGENTS_DIR/$sub")" == "../$CLAUDE_DIR/$sub" ]]; then
+        REMOVE_FILES+=("$AGENTS_DIR/$sub")
     fi
 done
 [[ -f "$CLAUDE_DIR/.init-done" ]] && REMOVE_FILES+=("$CLAUDE_DIR/.init-done")
 [[ -f "$CLAUDE_DIR/.init-stderr.log" ]] && REMOVE_FILES+=("$CLAUDE_DIR/.init-stderr.log")
 
 # CLAUDE.md — fingerprint check
+# 新模型：CLAUDE.md 是 `@AGENTS.md` 一行指针（project-init 产物）。
+# 旧模型：project-init 的占位模板。两者都可安全删除。
 if [[ -f "$CLAUDE_MD_NAME" ]]; then
-    if grep -qF "This file provides working guidance for Claude Code when contributing to this repository." "$CLAUDE_MD_NAME" \
-       && grep -qF "## Plan 文件镜像（重要）" "$CLAUDE_MD_NAME"; then
+    if claude_md_is_pointer "$CLAUDE_MD_NAME" \
+       || { grep -qF "This file provides working guidance for Claude Code when contributing to this repository." "$CLAUDE_MD_NAME" \
+            && grep -qF "## Plan 文件镜像（重要）" "$CLAUDE_MD_NAME"; }; then
         if [[ "$KEEP_CONFIG" == true ]]; then
             SKIP_NOTES+=("$CLAUDE_MD_NAME (--keep-config, matches project-init template)")
         else
@@ -230,12 +242,12 @@ if [[ -f "$GITIGNORE_NAME" ]]; then
         # 之外没有别的内容 —— 只看行数会误删用户自己的忽略项
         # （例：用户原本只有 `node_modules/` 一行，setup 补条目后刚好 ≤ 7 行）。
         # 旧版曾把 Codex 技能装在 .agents/skills/<name>/ 并写入忽略项。
-        # 现在有 .codex 时技能放 .codex/skills（已被 .codex/ 忽略）。
+        # 现在 .agents/ 是 .claude/ 的镜像目录（整体已被 .agents/ 忽略）。
         # 这里仍认旧忽略行，避免 teardown 把只含这些行的 gitignore 误判成用户文件。
         # 用字符串正则，不用 /.../ 字面量：BSD awk 会把 [^/] 里的 / 当成正则结束符。
         if awk '
             /^# project-init generated local agent files$/ { next }
-            $0 == ".claude/" || $0 == ".codex/" || $0 == ".codegraph/" { next }
+            $0 == ".claude/" || $0 == ".codex/" || $0 == ".agents/" || $0 == ".codegraph/" { next }
             $0 == "CLAUDE.md" || $0 == "AGENTS.md" { next }
             $0 ~ "^\\.agents/skills/[^/]+/$" { next }
             $0 ~ /^[[:space:]]*$/ { next }
@@ -420,7 +432,7 @@ if [[ "$GITIGNORE_HAS_BLOCK" == true ]]; then
             skip == 1 {
                 # 旧版 .agents/skills/<name>/ 忽略项。匹配用字符串正则，
                 # 避免 BSD awk 把 [^/] 里的 / 当成 /.../ 的结束符。
-                if ($0 == ".claude/" || $0 == ".codex/" || $0 == ".codegraph/" \
+                if ($0 == ".claude/" || $0 == ".codex/" || $0 == ".agents/" || $0 == ".codegraph/" \
                     || $0 == "CLAUDE.md" || $0 == "AGENTS.md" \
                     || $0 ~ "^\\.agents/skills/[^/]+/$") { next }
                 skip = 0
@@ -459,7 +471,7 @@ if command -v codegraph &> /dev/null && [[ ! -d "$CODEGRAPH_DIR" ]]; then
 fi
 
 # Clean up empty parent dirs (使用解析后名) if anything was left
-for d in "$CLAUDE_DIR" "$CODEX_DIR" "$CODEGRAPH_DIR"; do
+for d in "$CLAUDE_DIR" "$CODEX_DIR" "$AGENTS_DIR" "$CODEGRAPH_DIR"; do
     if [[ -d "$d" ]] && [[ -z "$(ls -A "$d" 2>/dev/null)" ]]; then
         rmdir "$d" 2>/dev/null || true
     fi

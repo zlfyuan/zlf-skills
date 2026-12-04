@@ -141,6 +141,17 @@ pmr_inject() {
         return 2
     fi
 
+    # CLAUDE.md 现在是 `@AGENTS.md` 一行指针 —— 里面不能再追加任何内容，
+    # Plan 镜像规则由主文件 AGENTS.md 承载。
+    if [[ "$(basename "$rel_path")" == "CLAUDE.md" ]]; then
+        local stripped
+        stripped="$(tr -d '[:space:]' < "$full_path" 2>/dev/null)"
+        if [[ "$stripped" == "@AGENTS.md" ]]; then
+            echo "    ⊘ $rel_path — 指针文件（@AGENTS.md），跳过"
+            return 1
+        fi
+    fi
+
     if [[ -z "$block" ]]; then
         if ! block="$(pmr_block_for "$rel_path")"; then
             echo "    ⊘ $rel_path — 未定义规则块"

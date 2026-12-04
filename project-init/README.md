@@ -31,9 +31,9 @@
 
 ```
 <your-project>/
-├── CLAUDE.md                     # Claude Code 指令（含 Plan 镜像规则）
-├── AGENTS.md                     # Codex / 其他 agent 指令（由 CLAUDE.md 同步生成）
-├── .gitignore                    # 自动加入 .claude/ .codex/ .codegraph/ 等
+├── AGENTS.md                     # ★ 项目约定主文件（含 Plan 镜像规则）
+├── CLAUDE.md                     # 只写一行 `@AGENTS.md`（Claude Code 的 @ 导入）
+├── .gitignore                    # 自动加入 .claude/ .codex/ .agents/ .codegraph/ 等
 ├── .claude/
 │   ├── settings.local.json       # 默认权限 + plansDirectory
 │   ├── rules/  skills/  commands/  plans/
@@ -42,10 +42,16 @@
 │   │   └── problems.md
 │   ├── .project-init-manifest     # setup 创建清单，供安全 teardown 使用
 │   └── .init-done                # 幂等性标记
-├── .codex/
-│   └── AGENTS.md
+├── .codex/                       # 镜像目录 —— 内容全部软连接到 .claude/
+│   └── AGENTS.md                 #   → ../AGENTS.md
+├── .agents/                      # 镜像目录 —— 给 AGENTS.md 生态的工具
+│   └── AGENTS.md                 #   → ../AGENTS.md
 └── .codegraph/                   # 由 codegraph init 创建
 ```
+
+项目约定**只有一份** —— 根目录 `AGENTS.md`。Claude Code 通过 `CLAUDE.md` 里的 `@AGENTS.md` 导入读它，Codex / Cursor 等直接读它。
+
+`.codex/` 和 `.agents/` 里的 `rules/` `skills/` `commands/` `plans/` `progress/` 也都是软连接到 `.claude/` 的同名目录 —— 同一份项目配置对所有代理可见，不做第二份拷贝。
 
 `z-commit`、`z-push`、`z-commit-push` 是和本技能同级的用户级技能，不由 setup 拷进项目。
 
@@ -59,35 +65,46 @@
 | [`scripts/teardown-project.sh`](./scripts/teardown-project.sh) | 反向操作：清理 setup 产物（带指纹识别） | ✓ |
 | [`scripts/inject-plan-mirror.sh`](./scripts/inject-plan-mirror.sh) | 批量迁移：把 Plan 镜像规则追加到已有项目 | ✓ |
 | [`scripts/plan-mirror-rules.sh`](./scripts/plan-mirror-rules.sh) | **共享 lib**：Plan 镜像规则块 + `pmr_inject` 函数 | ✗（仅 source） |
-| [`scripts/agents-mirror.sh`](./scripts/agents-mirror.sh) | **共享 lib**：CLAUDE.md → AGENTS.md 同步（Codex 侧适配） | ✗（仅 source） |
+| [`scripts/agents-mirror.sh`](./scripts/agents-mirror.sh) | **共享 lib**：主文件生成 / 指针识别 / 正文合并 | ✗（仅 source） |
 
 ## 关键设计
 
 ### Additive-Only（只增不删）
 
-- **已有文件 → 保留不动**。`CLAUDE.md` / `settings.local.json` 等已存在时**绝不覆盖**
+- **已有文件 → 保留不动**。`AGENTS.md` / `settings.local.json` 等已存在时**绝不覆盖**
+- **已有 `CLAUDE.md` → 内容不丢**。收敛成指针前，正文先并入主文件 `AGENTS.md`
 - **`settings.local.json` → 智能合并**。只补缺失的推荐权限，已有权限完全保留
 - **已有目录 → 保留不动**。`mkdir -p` 幂等
 - 重跑 `setup-project.sh` 是安全的
 - teardown 只删除创建清单中的文件和软连接，用户新增内容会保留
 
-### CLAUDE.md → AGENTS.md 同步（Codex 侧复用同一份约定）
+### AGENTS.md 主文件 + CLAUDE.md 指针
 
-项目约定只写一份在 `CLAUDE.md`，`AGENTS.md` 由它镜像生成（`scripts/agents-mirror.sh`）：
+项目约定只写一份在根目录 `AGENTS.md`（跨工具通用标准）；根目录 `CLAUDE.md` 只写一行 `@AGENTS.md` —— Claude Code 的 `@` 导入语法会把主文件带进上下文（`scripts/agents-mirror.sh`）。
+
+**主文件来源**：
 
 | 情况 | 行为 |
 |------|------|
-| `CLAUDE.md` 有真实约定，`AGENTS.md` 不存在 | `[NEW]` 镜像生成 |
+| `AGENTS.md` 不存在，`CLAUDE.md` 有真实约定 | `[NEW]` 从 `CLAUDE.md` 镜像生成 |
+| `AGENTS.md` 不存在，`CLAUDE.md` 也没有 | `[NEW]` 调 `claude /init` 生成代码库感知内容再镜像；CLI 不可用则写自带模板 |
 | `AGENTS.md` 仍是没动过的模板，`CLAUDE.md` 有真实约定 | `[SYNC]` 重新镜像 |
-| `AGENTS.md` 已被用户改过 | `[KEEP]` 原样保留 |
-| `CLAUDE.md` 缺失 / 仍是占位模板 | `[NEW]` 退回 project-init 自带模板 |
+| `AGENTS.md` 已有真实内容 | `[KEEP]` 原样保留（它就是主文件） |
 
-镜像时的 Codex 侧适配：标题换成 `AGENTS.md`、剔除 Claude 专属内容（`/compact`、`ExitPlanMode`）、
-Plan 镜像规则整段换成 Codex 措辞、`CLAUDE.md` 没有「会话开始之前」检查时补上 Codex 版标准块。
+**`CLAUDE.md` 收敛成指针**：
+
+| 情况 | 行为 |
+|------|------|
+| `CLAUDE.md` 不存在 | `[NEW]` 写一行 `@AGENTS.md` |
+| `CLAUDE.md` 已经是指针 | `[KEEP]` |
+| `CLAUDE.md` 是手写内容 | `[MERGE]` 正文先并入 `AGENTS.md`，再重写为指针（**不丢内容**） |
+
+镜像时的可移植化处理：标题换成 `AGENTS.md`、剔除 Claude 专属内容（`/compact`、`ExitPlanMode`）、
+Plan 镜像规则整段换成可移植措辞、`CLAUDE.md` 没有「会话开始之前」检查时补上标准块。
 
 ### Plan 文件镜像（关键）
 
-harness 默认把 plan 写到全局 `~/.claude/plans/<session>.md`（**项目外**，git 无法追踪）。本 skill 在 `CLAUDE.md` / `AGENTS.md` / `.codex/AGENTS.md` 中自动注入**镜像规则**：
+harness 默认把 plan 写到全局 `~/.claude/plans/<session>.md`（**项目外**，git 无法追踪）。本 skill 在主文件 `AGENTS.md` 中自动注入**镜像规则**（`.codex/AGENTS.md`、`.agents/AGENTS.md` 是根 `AGENTS.md` 的软连接，随之生效）：
 
 > Plan mode 退出之前，必须把 plan 文件从 `~/.claude/plans/` 复制到 `.claude/plans/`（项目级副本，可 git 追踪）
 
@@ -95,9 +112,11 @@ harness 默认把 plan 写到全局 `~/.claude/plans/<session>.md`（**项目外
 
 | 文件状态 | 行为 |
 |---------|------|
-| 不存在 | `[NEW]` 创建并嵌入规则 |
-| 已含规则 | `[KEEP]` |
-| 缺规则（如 `/init` 创建的） | `[KEEP]` + 自动追加规则 ✅ |
+| 主文件不存在 | `[NEW]` 创建并嵌入规则 |
+| 主文件已含规则 | `[KEEP]` |
+| 主文件缺规则 | `[KEEP]` + 自动追加规则 ✅ |
+
+> `CLAUDE.md` 是指针文件，**不会**被注入任何规则（`pmr_inject` 识别到 `@AGENTS.md` 直接跳过）。
 
 详见 [SKILL.md 的 Plan 镜像章节](./SKILL.md#-plan-文件镜像规则自动注入)。
 
@@ -126,7 +145,7 @@ harness 默认把 plan 写到全局 `~/.claude/plans/<session>.md`（**项目外
 bash tests/test-setup-project.sh
 ```
 
-测试覆盖：fresh project init、idempotent re-run、`.gitignore` 合并、Plan mirror 自动注入、CLAUDE→AGENTS 同步与 teardown 剥离等。
+测试覆盖：fresh project init、idempotent re-run、`.gitignore` 合并、Plan mirror 自动注入、CLAUDE→AGENTS 同步、`.agents/` 镜像布局与 teardown 剥离等。
 
 ## 安装
 

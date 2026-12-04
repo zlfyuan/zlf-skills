@@ -10,6 +10,7 @@
 #   - 对每个 <project-dir>，依次检查 CLAUDE.md、AGENTS.md、.codex/AGENTS.md
 #   - 如果文件不存在，跳过（不创建）
 #   - 如果文件已包含 "Plan 文件镜像" 章节，跳过（避免重复追加）
+#   - 如果 CLAUDE.md 已经是一行 `@AGENTS.md` 指针，跳过（指针里装不了规则）
 #   - 否则，把规则块追加到文件末尾（已有内容不动）
 #
 # 规则块文本与注入逻辑与 setup-project.sh 共用（source plan-mirror-rules.sh），

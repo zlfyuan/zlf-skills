@@ -108,7 +108,7 @@ AGENT_EXCLUDE_ARGS=()
 while IFS= read -r d; do
     [[ -n "$d" ]] || continue
     AGENT_EXCLUDE_ARGS+=( -not -path "$d" -not -path "$d/*" )
-done < <(find "$TARGET" -type d \( -iname '.claude' -o -iname '.codex' -o -iname '.codegraph' \) 2>/dev/null)
+done < <(find "$TARGET" -type d \( -iname '.claude' -o -iname '.codex' -o -iname '.agents' -o -iname '.codegraph' \) 2>/dev/null)
 # Build the find arguments separately. Bash 3.2 with `set -u` errors when an
 # empty array is expanded inline, which is the normal case for a fresh project.
 FIND_ARGS=(

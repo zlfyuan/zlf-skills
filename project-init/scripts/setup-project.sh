@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Initialize a code project with Claude Code / Codex configuration.
-# Creates .claude/ and .codex/ directory structures, runs codegraph init.
+# Creates .claude/, .codex/ and .agents/ directory structures, runs codegraph init.
+# .codex/ 与 .agents/ 都是 .claude/ 的软连接镜像。
 #
 # ⚠️  ADDITIVE-ONLY PRINCIPLE:
 #   - Existing files are NEVER overwritten or modified
@@ -19,7 +20,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # ── Source shared Plan mirror rules + case-insensitive path lib ─────────
 # plan-mirror-rules.sh: 让 setup 与 inject 复用同一份规则块与注入逻辑。
 # ci-path.sh:           在大小写敏感 FS 上复用用户的 .Claude / .Codex 等变体。
-# agents-mirror.sh:     把 CLAUDE.md 的项目约定镜像到 AGENTS.md（Codex 侧）。
+# agents-mirror.sh:     主文件生成（镜像可移植化）+ 指针识别 + 正文合并。
 source "$SCRIPT_DIR/plan-mirror-rules.sh"
 source "$SCRIPT_DIR/ci-path.sh"
 source "$SCRIPT_DIR/agents-mirror.sh"
@@ -31,6 +32,7 @@ source "$SCRIPT_DIR/agents-mirror.sh"
 # create parallel sibling copies like `.claude/` next to a pre-existing `.Claude/`.
 CLAUDE_DIR="$(ci_canon .claude)"
 CODEX_DIR="$(ci_canon .codex)"
+AGENTS_DIR="$(ci_canon .agents)"
 CODEGRAPH_DIR="$(ci_canon .codegraph)"
 CLAUDE_MD="$TARGET/$(ci_canon CLAUDE.md)"
 AGENTS_MD="$TARGET/$(ci_canon AGENTS.md)"
@@ -42,22 +44,12 @@ INIT_STDERR_LOG="$TARGET/$CLAUDE_DIR/.init-stderr.log"
 GITIGNORE_FILE="$TARGET/$(ci_canon .gitignore)"
 MANIFEST="$TARGET/$CLAUDE_DIR/.project-init-manifest"
 
-# ── AGENTS.md 同步：模板没动过 + CLAUDE.md 已有真实约定 → 重新镜像 ────────
-# 返回 0 = 已同步；返回 1 = 不满足同步条件（保持原样）
-sync_agents_from_claude() {
-    [[ -f "$AGENTS_MD" ]] || return 1
-    agents_is_untouched_template "$AGENTS_MD" || return 1
-    agents_claude_has_real_content "$CLAUDE_MD" || return 1
-    echo "  [SYNC] AGENTS.md — still an untouched template, refreshing from CLAUDE.md..."
-    agents_mirror "$CLAUDE_MD" "$AGENTS_MD"
-    return 0
-}
-
-# .gitignore 条目。.claude/ 与 .codex/ 整目录忽略。
-# 不忽略 .agents/skills/，避免把用户自己放在那里的技能一并排除。
+# .gitignore 条目。.claude/ / .codex/ / .agents/ 三个目录整目录忽略。
+# .agents/ 是 .claude/ 的软连接镜像，这些软连接在别的机器上会悬空，
+# 所以和 .claude/ / .codex/ 一样整体忽略（agent 配置本来就是本机目录）。
 # z-commit / z-push / z-commit-push 是用户级技能，不装进项目。
 project_init_gitignore_entries() {
-    printf '%s\n' '.claude/' '.codex/' '.codegraph/' 'CLAUDE.md' 'AGENTS.md'
+    printf '%s\n' '.claude/' '.codex/' '.agents/' '.codegraph/' 'CLAUDE.md' 'AGENTS.md'
 }
 
 # ── Default permissions to ensure ───────────────────────────────────────
@@ -150,6 +142,7 @@ check_dir ".claude/skills"       ".claude/skills"       || true
 check_dir ".claude/commands"     ".claude/commands"     || true
 check_dir ".claude/progress"     ".claude/progress"     || true
 check_dir ".codex"               ".codex"               || true
+check_dir ".agents"              ".agents"              || true
 
 # Audit progress files individually
 if resolved="$(ci_resolve ".claude/progress/README.md" 2>/dev/null)" && [[ -n "$resolved" ]]; then
@@ -164,9 +157,31 @@ else
 fi
 
 # Audit files
-check_file "CLAUDE.md"                      "CLAUDE.md"                      || true
-check_file "AGENTS.md"                      "AGENTS.md"                      || true
+# CLAUDE.md / AGENTS.md 的形态决定「还要做什么」：
+#   · CLAUDE.md 只应是一行 `@AGENTS.md` 指针；不是指针就要收敛（内容先并入主文件）
+#   · AGENTS.md 是主文件；还是没动过的模板 + CLAUDE.md 有真实内容 → 需要刷新
+if resolved="$(ci_resolve "CLAUDE.md" 2>/dev/null)" && [[ -n "$resolved" ]]; then
+    if claude_md_is_pointer "$TARGET/$resolved"; then
+        AUDIT_EXISTING+=("  ✓ CLAUDE.md — already a pointer to AGENTS.md (at $resolved)")
+    else
+        AUDIT_NEW+=("  + CLAUDE.md — will become a pointer to AGENTS.md")
+    fi
+else
+    AUDIT_NEW+=("  + CLAUDE.md — will create")
+fi
+
+if resolved="$(ci_resolve "AGENTS.md" 2>/dev/null)" && [[ -n "$resolved" ]]; then
+    if agents_is_untouched_template "$TARGET/$resolved" && agents_claude_has_real_content "$CLAUDE_MD"; then
+        AUDIT_NEW+=("  + AGENTS.md — will refresh from CLAUDE.md")
+    else
+        AUDIT_EXISTING+=("  ✓ AGENTS.md — already exists (at $resolved)")
+    fi
+else
+    AUDIT_NEW+=("  + AGENTS.md — will create")
+fi
+
 check_file ".codex/AGENTS.md"               ".codex/AGENTS.md"               || true
+check_file ".agents/AGENTS.md"              ".agents/AGENTS.md"              || true
 check_file ".gitignore"                     ".gitignore"                     || true
 check_file ".claude/settings.local.json"    ".claude/settings.local.json"    || true
 check_file ".claude/memory/MEMORY.md"       ".claude/memory/MEMORY.md"       || true
@@ -199,11 +214,8 @@ if [[ ${#AUDIT_NEW[@]} -eq 0 ]]; then
     if [[ ! -f "$TARGET/$EXISTING_CLAUDE_DIR/.init-done" ]]; then
         date -u +"%Y-%m-%dT%H:%M:%SZ" > "$TARGET/$EXISTING_CLAUDE_DIR/.init-done"
     fi
-    # 没有新文件可建 ≠ 什么都不用做：AGENTS.md 可能还是没动过的模板，
-    # 而 CLAUDE.md 早已有了真实项目约定 —— 这里补一次同步。
-    if sync_agents_from_claude; then
-        echo "     ✓ AGENTS.md synced from CLAUDE.md"
-    fi
+    # 走到这里说明 CLAUDE.md 已经是一行 `@AGENTS.md` 指针、主文件 AGENTS.md 也在，
+    # 没有任何东西需要收敛或刷新 —— 直接收工。
     echo "     (nothing — project already fully initialized)"
     echo ""
     echo "✅ Project already fully set up. Nothing to do."
@@ -255,6 +267,7 @@ ensure_dir "$TARGET/$CLAUDE_DIR/plans" "$CLAUDE_DIR/plans"
 ensure_dir "$TARGET/$CLAUDE_DIR/progress" "$CLAUDE_DIR/progress"
 ensure_dir "$TARGET/$CLAUDE_DIR/memory" "$CLAUDE_DIR/memory"
 ensure_dir "$TARGET/$CODEX_DIR" "$CODEX_DIR"
+ensure_dir "$TARGET/$AGENTS_DIR" "$AGENTS_DIR"
 
 # ── .gitignore ─────────────────────────────────────────────────────────
 GITIGNORE_ENTRIES=()
@@ -310,16 +323,37 @@ else
     SKIPPED=$((SKIPPED + 1))
 fi
 
-# ── CLAUDE.md ────────────────────────────────────────────────────────────
-# 优先调用 `claude /init` 生成代码库感知的 CLAUDE.md，再追加 Plan 镜像规则。
-# /init 用 --bare 跳过 SessionStart hooks（避免 auto-init 递归写入占位文件）。
-# 失败时回退到带占位说明的 heredoc，并清楚提示用户。
-# CLAUDE_MD / INIT_STDERR_LOG 已在 Phase 2 顶部用 ci_canon 解析（复用用户已有变体）
+# ── AGENTS.md（约定主文件） ─────────────────────────────────────────────
+# 新模型：AGENTS.md 是唯一的项目约定主文件；根目录 CLAUDE.md 只写一行
+# `@AGENTS.md`（Claude Code 的 @ 导入语法），两边天然不会漂移。
+#
+# 主文件内容来源（按优先级）：
+#   1. AGENTS.md 已存在且是「没动过的模板」+ CLAUDE.md 有真实内容 → 从 CLAUDE.md 重新镜像
+#   2. AGENTS.md 已存在（有真实内容）→ 保留为主文件
+#   3. AGENTS.md 缺失 + CLAUDE.md 有真实内容 → 从 CLAUDE.md 镜像生成
+#   4. 都没有 → 调 `claude /init` 生成代码库感知内容再镜像；不可用则写自带模板
+# CLAUDE_MD / AGENTS_MD / INIT_STDERR_LOG 已在 Phase 2 顶部用 ci_canon 解析
+AGENTS_FROM_CLAUDE=false   # 主文件是否由 CLAUDE.md 镜像而来（内容已在 AGENTS.md 里）
 INIT_OK=false
 
-if [[ ! -f "$CLAUDE_MD" ]]; then
-    if command -v claude >/dev/null 2>&1; then
-        echo "  [NEW] Generating CLAUDE.md via 'claude /init' (codebase-aware)..."
+if [[ -f "$AGENTS_MD" ]]; then
+    if agents_is_untouched_template "$AGENTS_MD" && agents_claude_has_real_content "$CLAUDE_MD"; then
+        echo "  [SYNC] AGENTS.md — still an untouched template, refreshing from CLAUDE.md..."
+        agents_mirror "$CLAUDE_MD" "$AGENTS_MD"
+        AGENTS_FROM_CLAUDE=true
+        CREATED=$((CREATED + 1))
+    else
+        echo "  [KEEP] AGENTS.md — preserving existing content (master file)"
+        SKIPPED=$((SKIPPED + 1))
+    fi
+elif agents_claude_has_real_content "$CLAUDE_MD"; then
+    echo "  [NEW] Creating AGENTS.md — mirrored from CLAUDE.md..."
+    agents_mirror "$CLAUDE_MD" "$AGENTS_MD"
+    AGENTS_FROM_CLAUDE=true
+    CREATED=$((CREATED + 1))
+else
+    if [[ ! -f "$CLAUDE_MD" ]] && command -v claude >/dev/null 2>&1; then
+        echo "  [NEW] Generating codebase-aware content via 'claude /init'..."
         # 两个必须的 trick：
         # 1. `< /dev/null` —— 后台 + 输出重定向时 stdin 不是 TTY，claude 会报
         #    "Warning: no stdin data received in 3s" 然后退出 0 不写文件
@@ -357,10 +391,8 @@ if [[ ! -f "$CLAUDE_MD" ]]; then
         if [[ -f "$CLAUDE_MD" ]]; then
             SIZE=$(wc -c < "$CLAUDE_MD" | tr -d ' ')
             if [[ $SIZE -ge 500 ]] && ! grep -q "Describe the repository purpose" "$CLAUDE_MD" 2>/dev/null; then
-                echo "  ✓ CLAUDE.md generated by /init (${SIZE} bytes)"
+                echo "  ✓ codebase-aware content generated by /init (${SIZE} bytes)"
                 INIT_OK=true
-                manifest_record "$(basename "$CLAUDE_MD")"
-                CREATED=$((CREATED + 1))
             else
                 echo "      ⚠ /init output too small or looks like placeholder (${SIZE} bytes); falling back"
                 rm -f "$CLAUDE_MD"
@@ -370,72 +402,95 @@ if [[ ! -f "$CLAUDE_MD" ]]; then
             [[ -s "$INIT_STDERR_LOG" ]] && echo "      (see .claude/.init-stderr.log for details)"
         fi
     else
-        echo "  [SKIP] claude CLI not installed — falling back to placeholder"
-        echo "      Install Claude Code to enable codebase-aware generation: https://claude.com/claude-code"
+        echo "  [SKIP] claude /init unavailable (CLI missing, or CLAUDE.md already exists) — using project-init template"
     fi
 
-    if [[ "$INIT_OK" != "true" ]]; then
-        # 回退：写带 Plan 镜像的占位模板（用户后续可手动 `claude /init` 覆盖）
-        echo "  [NEW] Creating placeholder CLAUDE.md (will be overwritten by 'claude /init' if run later)..."
-        cat > "$CLAUDE_MD" << 'CLAUDE_EOF'
-# CLAUDE.md
+    if [[ "$INIT_OK" == true ]]; then
+        # /init 产出的 CLAUDE.md 只是中间产物 → 镜像成主文件，随后会被指针替换
+        echo "  [NEW] Creating AGENTS.md — mirrored from CLAUDE.md..."
+        agents_mirror "$CLAUDE_MD" "$AGENTS_MD"
+        AGENTS_FROM_CLAUDE=true
+    else
+        # 回退：写 project-init 自带的主文件模板（用户后续可手动 `claude /init` 覆盖）
+        echo "  [NEW] Creating AGENTS.md (project-init template)..."
+        {
+            cat << 'AGENTS_HEAD_EOF'
+# AGENTS.md
 
-<!-- project-init: placeholder -->
+This file provides guidance to Codex and other coding agents working in this repository.
 
-This file provides working guidance for Claude Code when contributing to this repository.
+> 本文件是本项目的**约定主文件** —— Claude Code 侧通过根目录 `CLAUDE.md` 的
+> `@AGENTS.md` 导入引用它。改约定只改这一份。
 
+AGENTS_HEAD_EOF
+            printf '%s\n\n' "$AGENTS_SESSION_CHECK"
+            cat << 'AGENTS_TAIL_EOF'
 ## Project Overview
 
-- Describe the repository purpose and primary user workflow.
-- Keep this file focused on project-specific context that helps future sessions.
+- Describe the repository purpose and the main workflows for contributors.
+- Keep instructions focused on reliable, low-risk changes.
 
-## Working Rules
+## Working Expectations
 
-- Prefer small, verifiable changes over broad refactors.
-- Run the relevant build, test, or lint commands before declaring work complete.
-- Document non-obvious decisions in the repository when they matter for future maintenance.
+- Prefer existing project conventions over introducing new patterns.
+- Validate changes with the project's relevant test or build commands.
+- Call out risky assumptions or missing context when they affect implementation.
 
 ## Build & Test Commands
 
 - Add the repository-specific commands for install, build, test, and lint here.
-- Use the project's existing scripts whenever possible.
-
-## Notes
-
-- This placeholder was created by project-init because `claude /init` was unavailable
-  or failed. To regenerate with real codebase content, run:
-      `claude --bare --allowedTools "Write,Read,Glob,Grep,Bash(ls:*),Bash(find:*),Bash(cat:*),Bash(wc:*)" -p "/init"`
-- The Plan mirror instructions below are required for plan-mode workflows.
+- Prefer invoking the existing scripts or package-manager tasks.
 
 ## Plan 文件镜像（重要）
 
 harness 默认把 plan 写到 `~/.claude/plans/<session>.md`（系统路径，不在项目内），无法被 git 追踪。
-为保证 `.claude/plans/` 里有项目级副本，**每次调用 `ExitPlanMode` 之前必须先执行以下步骤**：
+为保证 `.claude/plans/` 里有项目级副本，**每次退出 plan 模式之前必须先执行以下步骤**：
 
-1. 从 plan mode 的 system message 里拿到 plan 的 `file_path`（绝对路径，harness 会告知）
+1. 从 plan mode 的 system message 里拿到 plan 的 `file_path`（绝对路径）
 2. `mkdir -p .claude/plans`
 3. `cp <file_path> .claude/plans/$(basename <file_path>)`
-4. 用 Edit 在副本末尾追加一行：`<!-- mirror source: <file_path> -->`
-5. **完成上述 4 步之后再调用 `ExitPlanMode`**
+4. 在副本末尾追加一行：`<!-- mirror source: <file_path> -->`
+5. **完成上述 4 步之后再退出 plan 模式**
 
-不执行镜像会让 plan 文件留在系统 `~/.claude/plans/` 里，项目级 `.claude/plans/` 始终为空。
 注：`settings.local.json` 里的 `plansDirectory` 字段是预留配置，当前 harness 版本不读取，仍需通过本规则手动镜像。
-CLAUDE_EOF
-        manifest_record "$(basename "$CLAUDE_MD")"
-        CREATED=$((CREATED + 1))
-    else
-        # /init 成功了：把 Plan 镜像规则追加到末尾（/init 不会写这个）
-        if pmr_inject "$TARGET" "CLAUDE.md"; then
-            CREATED=$((CREATED + 1))  # 注入计为一次写入
-        fi
+AGENTS_TAIL_EOF
+        } > "$AGENTS_MD"
     fi
-else
-    echo "  [KEEP] CLAUDE.md — preserving existing content"
+    manifest_record "$(basename "$AGENTS_MD")"
+    CREATED=$((CREATED + 1))
+fi
+
+# ── CLAUDE.md 收敛成一行指针 `@AGENTS.md` ───────────────────────────────
+# Claude Code 支持在 CLAUDE.md 里用 `@path` 导入其它文件，所以 CLAUDE.md
+# 只需要一行 `@AGENTS.md` —— 内容全部由主文件 AGENTS.md 承载，不会漂移。
+if [[ ! -f "$CLAUDE_MD" ]]; then
+    printf '%s\n' "$CLAUDE_MD_POINTER" > "$CLAUDE_MD"
+    echo "  [NEW] Creating CLAUDE.md — pointer to AGENTS.md"
+    manifest_record "$(basename "$CLAUDE_MD")"
+    CREATED=$((CREATED + 1))
+elif claude_md_is_pointer "$CLAUDE_MD"; then
+    echo "  [KEEP] CLAUDE.md — already a pointer to AGENTS.md"
     SKIPPED=$((SKIPPED + 1))
-    # 已存在但缺少 Plan 镜像规则 → 自动追加（覆盖 /init 创建的文件等场景）
-    if pmr_inject "$TARGET" "CLAUDE.md"; then
-        CREATED=$((CREATED + 1))  # 注入计为一次写入
+else
+    # 用户手写的 CLAUDE.md —— 先把内容并入主文件，再收敛成指针（不丢内容）
+    if [[ "$AGENTS_FROM_CLAUDE" == true ]] \
+       || agents_is_mirrored_from_claude "$AGENTS_MD" \
+       || claude_md_is_legacy_template "$CLAUDE_MD"; then
+        # 内容已经在主文件里（或本就是 project-init 自己的旧模板）→ 直接指针化
+        echo "  [NEW] CLAUDE.md — replacing with pointer to AGENTS.md"
+    else
+        echo "  [MERGE] CLAUDE.md — merging its content into AGENTS.md first..."
+        agents_merge_from "$CLAUDE_MD" "$AGENTS_MD"
+        echo "  [NEW] CLAUDE.md — replacing with pointer to AGENTS.md"
     fi
+    printf '%s\n' "$CLAUDE_MD_POINTER" > "$CLAUDE_MD"
+    manifest_record "$(basename "$CLAUDE_MD")"
+    CREATED=$((CREATED + 1))
+fi
+
+# Plan 镜像规则：主文件里没有就补上（已有则跳过）
+if pmr_inject "$TARGET" "AGENTS.md"; then
+    CREATED=$((CREATED + 1))
 fi
 
 # ── settings.local.json (MERGE, not overwrite) ──────────────────────────
@@ -519,77 +574,6 @@ else:
     SKIPPED=$((SKIPPED + 1))
 fi
 
-# ── AGENTS.md (Codex instructions) ──────────────────────────────────────
-# AGENTS_MD 已在 Phase 2 顶部用 ci_canon 解析。
-# 会话开始检查必须写小写 `.codex/`：Codex 会把产品名幻觉成 `.Codex/`，
-# 在大小写敏感 FS / 字面 glob 上把已初始化的项目当成缺失。
-#
-# 同步策略：CLAUDE.md 里已有真实项目约定时，AGENTS.md 由 CLAUDE.md 镜像生成
-# （Codex 侧适配见 agents-mirror.sh）——两份文件各写一遍必然漂移。
-# CLAUDE.md 缺失 / 仍是占位模板 → 退回 project-init 自带模板。
-if [[ ! -f "$AGENTS_MD" ]]; then
-    if agents_claude_has_real_content "$CLAUDE_MD"; then
-        echo "  [NEW] Creating AGENTS.md — mirrored from CLAUDE.md..."
-        agents_mirror "$CLAUDE_MD" "$AGENTS_MD"
-    else
-        echo "  [NEW] Creating AGENTS.md (Codex)..."
-        {
-            cat << 'AGENTS_EOF'
-# AGENTS.md
-
-This file provides guidance to Codex and other coding agents working in this repository.
-
-AGENTS_EOF
-            printf '%s\n\n' "$AGENTS_SESSION_CHECK"
-            cat << 'AGENTS_EOF'
-## Project Overview
-
-- Describe the repository purpose and the main workflows for contributors.
-- Keep instructions focused on reliable, low-risk changes.
-
-## Working Expectations
-
-- Prefer existing project conventions over introducing new patterns.
-- Validate changes with the project's relevant test or build commands.
-- Call out risky assumptions or missing context when they affect implementation.
-
-## Build & Test Commands
-
-- Add the repository-specific commands for install, build, test, and lint here.
-- Prefer invoking the existing scripts or package-manager tasks.
-
-## Plan 文件镜像（重要）
-
-harness 默认把 plan 写到 `~/.claude/plans/<session>.md`（系统路径，不在项目内），无法被 git 追踪。
-为保证 `.claude/plans/` 里有项目级副本，**每次退出 plan 模式之前必须先执行以下步骤**：
-
-1. 从 plan mode 的 system message 里拿到 plan 的 `file_path`（绝对路径）
-2. `mkdir -p .claude/plans`
-3. `cp <file_path> .claude/plans/$(basename <file_path>)`
-4. 在副本末尾追加一行：`<!-- mirror source: <file_path> -->`
-5. **完成上述 4 步之后再退出 plan 模式**
-
-注：`settings.local.json` 里的 `plansDirectory` 字段是预留配置，当前 harness 版本不读取，仍需通过本规则手动镜像。
-AGENTS_EOF
-        } > "$AGENTS_MD"
-    fi
-    manifest_record "$(basename "$AGENTS_MD")"
-    CREATED=$((CREATED + 1))
-elif agents_is_untouched_template "$AGENTS_MD" && agents_claude_has_real_content "$CLAUDE_MD"; then
-    # AGENTS.md 还是没动过的模板，而 CLAUDE.md 已有真实约定 → 重新同步
-    sync_agents_from_claude
-    manifest_record "$(basename "$AGENTS_MD")"
-    CREATED=$((CREATED + 1))
-else
-    echo "  [KEEP] AGENTS.md — preserving existing content"
-    SKIPPED=$((SKIPPED + 1))
-fi
-
-# Plan 镜像规则：镜像正文里没有就补上（已有则跳过）
-if pmr_inject "$TARGET" "AGENTS.md"; then
-    CREATED=$((CREATED + 1))
-fi
-
 # ── .codex/AGENTS.md (软连接 → ../AGENTS.md) ────────────────────────────────────
 # 新布局：以 .claude/ 为主，.codex/ 内容都是软连接到 .claude/ ，
 # 唯一例外是 .codex/AGENTS.md 与 .claude/CLAUDE.md —— 它们是给对方工具
@@ -631,6 +615,38 @@ for sub in rules skills commands plans progress; do
         ln -s "../$CLAUDE_DIR/$sub" "$target_link"
         echo "  [NEW] Symlinked $CODEX_DIR/$sub → ../$CLAUDE_DIR/$sub"
         manifest_record "$CODEX_DIR/$sub"
+        CREATED=$((CREATED + 1))
+    fi
+done
+
+# ── .agents/ 镜像目录（布局与 .codex/ 一致，内容软连接到 .claude/）────────
+# .agents/ 是「通用代理约定」目录：遵循 AGENTS.md 生态的工具从
+# .agents/skills/、.agents/commands/ 找技能与命令。这里把它们软连接到
+# .claude/，让同一份项目配置对所有代理可见，不做第二份拷贝。
+AGENTS_ENTRY="$TARGET/$AGENTS_DIR/AGENTS.md"
+if [[ ! -e "$AGENTS_ENTRY" && ! -L "$AGENTS_ENTRY" ]]; then
+    if [[ -f "$AGENTS_MD" ]]; then
+        ln -s "../AGENTS.md" "$AGENTS_ENTRY"
+        echo "  [NEW] Symlinked $AGENTS_DIR/AGENTS.md → ../AGENTS.md"
+        manifest_record "$AGENTS_DIR/AGENTS.md"
+        CREATED=$((CREATED + 1))
+    else
+        echo "  [SKIP] $AGENTS_DIR/AGENTS.md symlink — project-root AGENTS.md missing"
+    fi
+else
+    echo "  [KEEP] $AGENTS_DIR/AGENTS.md — preserving existing"
+    SKIPPED=$((SKIPPED + 1))
+fi
+
+# ── .agents/<sub> 软连接到 ../.claude/<sub>（rules / skills / commands / plans / progress） ──
+# Additive：用户已有 .agents/<sub> 实目录 / 实文件时保留原样，不替换成软连接。
+for sub in rules skills commands plans progress; do
+    target_link="$TARGET/$AGENTS_DIR/$sub"
+    target_real="$TARGET/$CLAUDE_DIR/$sub"
+    if [[ -d "$target_real" ]] && [[ ! -e "$target_link" && ! -L "$target_link" ]]; then
+        ln -s "../$CLAUDE_DIR/$sub" "$target_link"
+        echo "  [NEW] Symlinked $AGENTS_DIR/$sub → ../$CLAUDE_DIR/$sub"
+        manifest_record "$AGENTS_DIR/$sub"
         CREATED=$((CREATED + 1))
     fi
 done
@@ -874,7 +890,7 @@ echo "✅ Setup complete — $CREATED created, $SKIPPED preserved"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
 echo "   Next steps:"
-echo "   1. Put project conventions in CLAUDE.md — AGENTS.md mirrors it for Codex"
+echo "   1. Put project conventions in AGENTS.md — CLAUDE.md is just an @AGENTS.md pointer"
 echo "   2. Review .claude/progress/README.md (autonomous dev tracking)"
 echo "   3. Run 'codegraph status' to verify indexing"
 echo "   4. Restart your agent to pick up the new config"
